@@ -4,8 +4,10 @@ import { fetchCameraImage, getHomeData, homeAssistantConfigured } from "../servi
 import { addHouseholdItem, getHousehold, LISTS, removeHouseholdItem } from "../services/household.js";
 import { icon } from "./os-icons.js";
 import { batteryState, dayLabel, decimal, euro, euroPerKwh, kw, timeNl } from "./os-format.js";
-import { cheapestUpcoming, getPriceCurve } from "../services/energy-prices.js";
-import { nextWaste } from "./os-home.js";
+import { cheapestUpcoming, getPriceCurve, priceAlarm } from "../services/energy-prices.js";
+import { getForecast, weatherLabel } from "../services/forecast.js";
+import { nextWaste, vacuumTip } from "./os-home.js";
+import { showView } from "./os-shell.js";
 
 const LEVEL_NL = { low: "Laag", normal: "Normaal", high: "Hoog" };
 
@@ -57,6 +59,18 @@ function tile(iconName, label, value, sub = "") {
   return `<div class="os-tile">${icon(iconName)}<div class="os-tile-label">${escapeHtml(label)}</div><div class="os-tile-value">${escapeHtml(value)}</div>${sub ? `<div class="os-tile-sub">${escapeHtml(sub)}</div>` : ""}</div>`;
 }
 
+// Price alarm tile: negative price / expensive peak now, or the next negative block.
+function alarmTile(energy) {
+  const alarm = priceAlarm(getPriceCurve(energy.priceEur));
+  if (!alarm) return tile("energy", "Prijsalarm", "—", "Uurprijzen laden…");
+  const { now, next } = alarm;
+  const nextText = next ? `negatief ${dayLabel(next.from).toLowerCase()} ${timeNl(next.from)}–${timeNl(next.to)}` : "";
+  if (now?.type === "negative") return tile("energy", "Prijsalarm", "Negatieve prijs", [`je krijgt geld tot ${timeNl(now.until)}`, nextText].filter(Boolean).join(" · "));
+  if (now?.type === "peak") return tile("energy", "Prijsalarm", "Dure piek", [`tot ${timeNl(now.until)} liever niets aanzetten`, nextText].filter(Boolean).join(" · "));
+  if (next) return tile("energy", "Prijsalarm", "Straks negatief", `${dayLabel(next.from)} ${timeNl(next.from)}–${timeNl(next.to)}`);
+  return tile("energy", "Prijsalarm", "Geen alarm", "geen dure piek of negatieve prijs in zicht");
+}
+
 function renderEnergy() {
   const root = $("osViewEnergy");
   if (!root) return;
@@ -65,6 +79,9 @@ function renderEnergy() {
   const month = energy.month || {};
   const gas = energy.gas || {};
   const cheapest = energy.cheapest || cheapestUpcoming(energy.priceEur);
+  const forecast = data?.mode === "live" ? energy.solarForecast : null;
+  const tomorrowDay = getForecast()?.days?.[1];
+  const tomorrowWeather = tomorrowDay ? weatherLabel(tomorrowDay.code)[0] : "";
   const batteries = (energy.batteries || []).map(battery => {
     const level = Number.isFinite(battery.level) ? Math.max(0, Math.min(100, battery.level)) : null;
     return `
@@ -79,11 +96,15 @@ function renderEnergy() {
     ${notice(data)}
     <div class="os-tiles">
       ${tile("energy", "Verbruik nu", kw(energy.powerW))}
-      ${tile("sun", "Zonne-opbrengst", Number.isFinite(energy.solarW) ? kw(energy.solarW) : "—", Number.isFinite(energy.solarW) ? "" : "Omvormer nog niet gekoppeld")}
+      ${tile("sun", "Zonne-opbrengst", Number.isFinite(energy.solarW) ? kw(energy.solarW) : "—", Number.isFinite(energy.solarW) ? (Number.isFinite(forecast?.todayRemainingKwh) && forecast.todayRemainingKwh > 0.05 ? `vandaag nog ± ${decimal(forecast.todayRemainingKwh, 1)} kWh verwacht` : "") : "Omvormer nog niet gekoppeld")}
       ${tile("euro", "Stroomprijs nu", euroPerKwh(energy.priceEur), [Number.isFinite(energy.nextHourPriceEur) && `volgend uur ${euroPerKwh(energy.nextHourPriceEur)}`, Number.isFinite(energy.sustainability) && `${Math.round(energy.sustainability)}% duurzaam`].filter(Boolean).join(" · ") || "Zonneplan")}
       ${tile("check", "Goedkoopste moment", cheapest ? `${cheapest.from}–${cheapest.to}` : "—", cheapest ? `${cheapest.day || "vandaag"} · ideaal voor wasmachine of vaatwasser` : "Uurprijzen laden…")}
     </div>
     ${priceChart(energy)}
+    <div class="os-tiles is-two">
+      ${alarmTile(energy)}
+      ${tile("sun", "Zon morgen", Number.isFinite(forecast?.tomorrowKwh) ? `± ${decimal(forecast.tomorrowKwh, 1)} kWh` : "—", forecast ? (tomorrowWeather ? `${tomorrowWeather} · Forecast.Solar` : "Forecast.Solar") : "Voeg in Home Assistant Forecast.Solar toe")}
+    </div>
     <div class="os-tiles">
       ${tile("energy", "Stroom deze maand", Number.isFinite(month.usedKwh) ? `${decimal(month.usedKwh, 0)} kWh` : "—", Number.isFinite(month.returnedKwh) ? `${decimal(month.returnedKwh, 1)} kWh teruggeleverd` : "")}
       ${tile("euro", "Stroomkosten deze maand", euro(month.costEur), "Zonneplan")}
@@ -101,12 +122,37 @@ function stateList(title, iconName, items, format) {
   return `<section class="os-panel"><h3 class="os-section-title">${escapeHtml(title)}</h3>${rows}</section>`;
 }
 
+// Robot vacuum (read-only): status, battery, room, last run, problems, tip.
+function vacuumPanel(data) {
+  const vacuum = data?.mode === "live" ? data.vacuum : null;
+  if (!vacuum) return "";
+  const last = vacuum.lastClean
+    ? `${dayLabel(vacuum.lastClean)} ${timeNl(vacuum.lastClean)}${Number.isFinite(vacuum.areaM2) && vacuum.areaM2 > 0 ? ` · ${decimal(vacuum.areaM2, 0)} m²` : ""}`
+    : "—";
+  const tip = vacuumTip(data);
+  const note = vacuum.problems.length
+    ? `<div class="os-notice is-error">${escapeHtml(vacuum.problems.join(" · "))}</div>`
+    : tip ? `<div class="os-notice">Goed moment om te stofzuigen: ${escapeHtml(tip)}.</div>` : "";
+  return `
+    <section class="os-panel os-vacuum">
+      <h3 class="os-section-title">${icon("robot")}${escapeHtml(vacuum.name)}</h3>
+      <div class="os-tiles">
+        ${tile("robot", "Status", vacuum.label, [vacuum.busy && vacuum.room, vacuum.progress !== null && `${Math.round(vacuum.progress)}% klaar`].filter(Boolean).join(" · "))}
+        ${tile("battery", "Batterij", Number.isFinite(vacuum.battery) ? `${Math.round(vacuum.battery)}%` : "—")}
+        ${tile("home", vacuum.busy ? "Nu in" : "Laatste kamer", vacuum.room || "—")}
+        ${tile("check", "Laatst gezogen", last)}
+      </div>
+      ${note}
+    </section>`;
+}
+
 function renderSmartHome() {
   const root = $("osViewSmartHome");
   if (!root) return;
   const data = getHomeData();
   root.innerHTML = `
     ${notice(data)}
+    ${vacuumPanel(data)}
     <div class="os-columns">
       ${stateList("Verlichting", "bulb", data?.lights || [], item => (item.on ? "Aan" : "Uit"))}
       ${stateList("Temperatuur", "thermometer", data?.climate || [], item => `${decimal(item.value)}${item.unit || "°"}`)}
@@ -173,9 +219,11 @@ function renderCamera() {
   }
   const camera = cameras.find(item => item.id === selectedCamera) || cameras[0];
   selectedCamera = camera.id;
+  const ringing = ring && Date.now() < ring.until && ring.camera === camera.id;
   root.innerHTML = `
     <div class="os-glass os-camera-main">
       <img id="osCameraImage" alt="${escapeHtml(camera.name)}">
+      ${ringing ? `<div class="os-camera-ring">${icon("bell")}<span><strong>Er wordt aangebeld</strong><small>${escapeHtml(ring.name)} · ${timeNl(ring.at)}</small></span></div>` : ""}
       <div id="osCameraStatus" class="os-camera-status">Beeld van ${escapeHtml(camera.name)} laden…</div>
       <div class="os-camera-caption">${icon("camera")}<span>${escapeHtml(camera.name)}</span><small id="osCameraTime">${timeNl(new Date())}</small></div>
     </div>
@@ -190,6 +238,42 @@ function renderCamera() {
 
 function refreshCameraImage() {
   loadCameraImage();
+}
+
+// ---------- Doorbell → camera ----------
+// A ring opens the Camera tab on that doorbell's camera with a banner and a
+// faster refresh. Without interaction the screen goes back to Home after
+// 3 minutes (not when someone was already using the Camera tab).
+const RING_SHOW_MS = 2 * 60000;
+const RING_RETURN_MS = 3 * 60000;
+let ring = null;
+let ringReturnTimer = null;
+let lastInteraction = 0;
+
+function onDoorbell(event) {
+  const { name, camera, at } = event.detail || {};
+  if (document.body.classList.contains("settings-dialog-open")) return;
+  const available = cameraList().map(item => item.id);
+  const target = available.includes(camera) ? camera : available[0];
+  if (!target) return;
+  const wasOpen = cameraOpen();
+  ring = { name: name || "Deurbel", camera: target, at: at ? new Date(at) : new Date(), until: Date.now() + RING_SHOW_MS };
+  selectedCamera = target;
+  const ringStart = Date.now();
+  if (wasOpen) renderCamera(); else showView("camera");
+  clearInterval(cameraTimer);
+  cameraTimer = setInterval(refreshCameraImage, 2000);
+  clearTimeout(ringReturnTimer);
+  ringReturnTimer = setTimeout(() => {
+    ring = null;
+    if (!cameraOpen()) return;
+    if (!wasOpen && lastInteraction < ringStart) showView("home");
+    else {
+      renderCamera();
+      clearInterval(cameraTimer);
+      cameraTimer = setInterval(refreshCameraImage, 5000);
+    }
+  }, RING_RETURN_MS);
 }
 
 function bindCamera() {
@@ -207,10 +291,13 @@ function bindCamera() {
     cameraTimer = null;
     renderCamera();
     if (cameraOpen()) {
-      cameraTimer = setInterval(refreshCameraImage, 5000);
+      cameraTimer = setInterval(refreshCameraImage, ring && Date.now() < ring.until ? 2000 : 5000);
       root.querySelector(".os-camera-list .is-active")?.focus();
     }
   });
+  window.addEventListener("homehub:doorbell", onDoorbell);
+  ["pointerdown", "keydown", "wheel", "touchstart"].forEach(type =>
+    document.addEventListener(type, () => { lastInteraction = Date.now(); }, { passive: true }));
   window.addEventListener("homehub:home-data-change", () => {
     if (cameraOpen() && cameraList().map(camera => camera.id).join("|") !== cameraKey) renderCamera();
   });
@@ -296,6 +383,7 @@ export function initOsViews() {
     }
   });
   window.addEventListener("homehub:prices-change", renderEnergy);
+  window.addEventListener("homehub:forecast-change", renderEnergy);
   window.addEventListener("homehub:household-change", renderHousehold);
   if (!homeAssistantConfigured()) console.info("[HomeOS] Home Assistant not configured — showing demo data.");
 }

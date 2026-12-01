@@ -5,7 +5,7 @@ import { getAgendaState } from "../core/state.js";
 import { getFocusResult } from "../intelligence/context.js";
 import { getHomeData } from "../services/homeassistant.js";
 import { getHousehold } from "../services/household.js";
-import { cheapestUpcoming, getPriceCurve, priceAdvice } from "../services/energy-prices.js";
+import { cheapestUpcoming, getPriceCurve, priceAdvice, priceAlarm } from "../services/energy-prices.js";
 import { getRain } from "../services/rain.js";
 import { getForecast, weatherLabel } from "../services/forecast.js";
 import { icon } from "./os-icons.js";
@@ -61,6 +61,29 @@ function mainBattery(energy) {
   };
 }
 
+// "Saros 20 Flow Complete" → "Saros".
+export function shortName(name) {
+  return String(name || "Robot").split(/\s+/)[0];
+}
+
+// A good moment to vacuum: robot in the dock with a full battery, not run for
+// 3+ days, daytime, and power is cheap or there is solar surplus.
+export function vacuumTip(data) {
+  const vacuum = data?.vacuum;
+  if (!vacuum || vacuum.busy || vacuum.problems?.length) return null;
+  if (!/charg|dock|idle/.test(vacuum.state) || !(vacuum.battery >= 80)) return null;
+  const hour = new Date().getHours();
+  if (hour < 8 || hour >= 21) return null;
+  const days = vacuum.lastClean ? (Date.now() - vacuum.lastClean.getTime()) / 86400000 : 99;
+  if (days < 3) return null;
+  const energy = data.energy || {};
+  const since = vacuum.lastClean ? `${Math.floor(days)} dagen niet gezogen` : "";
+  if (Number.isFinite(energy.powerW) && energy.powerW < -300) return [`${kw(-energy.powerW)} zon over`, since].filter(Boolean).join(" · ");
+  const advice = priceAdvice(getPriceCurve(energy.priceEur));
+  if (advice?.level === "low") return ["stroom is goedkoop", since].filter(Boolean).join(" · ");
+  return null;
+}
+
 // ---------- Status chips (top row) ----------
 
 // Mirrors the existing countdown (Agenda top bar) so the next milestone shows on Home.
@@ -88,9 +111,17 @@ function renderChips() {
   if (data) {
     const curve = getPriceCurve(data.energy?.priceEur);
     const advice = priceAdvice(curve);
+    const alarm = priceAlarm(curve);
     const price = euroPerKwh(curve?.current?.price ?? data.energy?.priceEur);
-    if (advice?.level === "low") chips.push({ tone: "good", icon: "energy", title: "Stroom is goedkoop", sub: `${price} · tot ${timeNl(advice.until)}` });
+    if (alarm?.now?.type === "negative") chips.push({ tone: "good", icon: "energy", title: "Negatieve stroomprijs", sub: `${price} · je krijgt geld · tot ${timeNl(alarm.now.until)}` });
+    else if (alarm?.now?.type === "peak") chips.push({ tone: "bad", icon: "energy", title: "Dure piek: liever niets aanzetten", sub: `${price} · tot ${timeNl(alarm.now.until)}` });
+    else if (advice?.level === "low") chips.push({ tone: "good", icon: "energy", title: "Stroom is goedkoop", sub: `${price} · tot ${timeNl(advice.until)}` });
     else if (advice?.level === "high") chips.push({ tone: "bad", icon: "energy", title: "Stroom is duur", sub: advice.from ? `${price} · goedkoper ${dayLabel(advice.from) === "Vandaag" ? "" : dayLabel(advice.from).toLowerCase() + " "}${timeNl(advice.from)}` : price });
+    if (alarm?.next) chips.push({ tone: "good", icon: "energy", title: "Straks negatieve prijs", sub: `${dayLabel(alarm.next.from)} ${timeNl(alarm.next.from)}–${timeNl(alarm.next.to)}` });
+
+    const vacuum = data.vacuum;
+    if (vacuum?.problems?.length) chips.push({ tone: "warn", icon: "robot", title: `${shortName(vacuum.name)}: ${vacuum.problems[0]}`, sub: vacuum.problems.slice(1).join(" · ") || vacuum.label });
+    else if (vacuum?.busy) chips.push({ tone: "accent", icon: "robot", title: `${shortName(vacuum.name)} ${vacuum.label.toLowerCase()}`, sub: [vacuum.room, vacuum.progress !== null && `${Math.round(vacuum.progress)}%`].filter(Boolean).join(" · ") || "bezig" });
 
     const waste = nextWaste(data.waste);
     const hour = new Date().getHours();
@@ -107,6 +138,17 @@ function renderChips() {
 
   const rain = rainText(getRain());
   if (rain?.wet && (getRain()?.state === "raining" || rain.soon)) chips.push({ tone: "info", icon: "rain", title: "Regen", sub: rain.text });
+
+  if (data) {
+    const tip = vacuumTip(data);
+    if (tip) chips.push({ tone: "good", icon: "robot", title: "Goed moment om te stofzuigen", sub: tip });
+    // Evening: what the sun will bring tomorrow (Forecast.Solar in HA).
+    const tomorrow = data.energy?.solarForecast?.tomorrowKwh;
+    if (Number.isFinite(tomorrow) && new Date().getHours() >= 17) {
+      const day = getForecast()?.days?.[1];
+      chips.push({ tone: "info", icon: "sun", title: `Zon morgen ± ${decimal(tomorrow, 1)} kWh`, sub: day ? weatherLabel(day.code)[0] : "verwachting" });
+    }
+  }
 
   const next = nextEvents(1)[0];
   if (next) {

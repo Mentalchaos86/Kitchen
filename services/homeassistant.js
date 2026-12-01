@@ -240,6 +240,98 @@ function findBatteries(states) {
   });
 }
 
+// Forecast.Solar (built-in HA integration) when it is installed: expected
+// solar energy (kWh) for tomorrow and for the rest of today. Recognised by
+// English or Dutch names; Enphase "energy production today" is not a forecast.
+function findSolarForecast(states) {
+  const forecasts = states.filter(entity => entity.entity_id.startsWith("sensor.")
+    && !/envoy|enphase|solarbank|solix/i.test(labelOf(entity))
+    && (/estimated|geschatte|forecast|verwacht/i.test(labelOf(entity)) || /^sensor\.energy_production_/.test(entity.entity_id))
+    && /energy|energie/i.test(labelOf(entity))
+    && Number.isFinite(Number.parseFloat(entity.state)));
+  const kwh = pattern => {
+    const sensor = forecasts.find(entity => pattern.test(labelOf(entity)));
+    if (!sensor) return null;
+    const value = number(sensor.state);
+    const unit = sensor.attributes?.unit_of_measurement;
+    return unit === "Wh" ? value / 1000 : unit === "MWh" ? value * 1000 : value;
+  };
+  const tomorrow = kwh(/(tomorrow|morgen)/i);
+  const remaining = kwh(/(remaining|resterend)/i);
+  if (tomorrow === null && remaining === null) return null;
+  return { tomorrowKwh: tomorrow, todayRemainingKwh: remaining };
+}
+
+// Doorbells (Ring): every "<name>_ding" event entity, plus "<name>_laatste_activiteit"
+// / "_last_activity" sensors whose last event was a ding (category "ding").
+// Ring models HA doesn't recognise (Voordeur: "Unknown Doorbell") only have the
+// latter. `stamp` = when the bell was rung, `camera` = the matching camera.
+function findDoorbells(states, cameraIds = null) {
+  const cameras = cameraIds || states.filter(entity => entity.entity_id.startsWith("camera.")).map(entity => entity.entity_id);
+  const cameraFor = prefix => cameras.find(id => id.startsWith(`camera.${prefix}_`)) || cameras.find(id => id.includes(prefix)) || null;
+  const list = [];
+  states.forEach(entity => {
+    const id = entity.entity_id;
+    let match = id.match(/^event\.(.+)_ding$/);
+    if (match || (id.startsWith("event.") && entity.attributes?.device_class === "doorbell")) {
+      const prefix = match ? match[1] : id.slice(6);
+      const stamp = new Date(entity.state);
+      list.push({ id, name: String(friendly(entity, prefix)).replace(/\s*ding\s*$/i, ""), camera: cameraFor(prefix), stamp: Number.isNaN(stamp.getTime()) ? null : stamp });
+      return;
+    }
+    match = id.match(/^sensor\.(.+)_(laatste_activiteit|last_activity)$/);
+    // Kept in the list even when the last activity was motion, so the next
+    // ding is noticed; only a ding gives a stamp.
+    if (match && cameraFor(match[1])) {
+      const stamp = entity.attributes?.category === "ding" ? new Date(entity.attributes.created_at || entity.state) : null;
+      list.push({ id, name: String(friendly(entity, match[1])).replace(/\s*(laatste activiteit|last activity)\s*$/i, ""), camera: cameraFor(match[1]), stamp: stamp && !Number.isNaN(stamp.getTime()) ? stamp : null });
+    }
+  });
+  return list;
+}
+
+// Robot vacuum (e.g. Roborock Saros): the first vacuum.* entity, with its
+// extra sensors (<base>_status, _batterij/_battery, _huidige_kamer/_current_room,
+// errors, water tanks) looked up by the same base name.
+const VACUUM_NL = {
+  charging: "Laadt op", charging_complete: "Opgeladen", docked: "In dock", idle: "Klaar", cleaning: "Is aan het zuigen",
+  segment_cleaning: "Zuigt kamers", zoned_cleaning: "Zuigt zone", spot_cleaning: "Zuigt plek", room_clean: "Zuigt kamers",
+  returning: "Gaat terug naar dock", returning_home: "Gaat terug naar dock", docking: "Gaat terug naar dock",
+  paused: "Gepauzeerd", error: "Fout", mopping: "Is aan het dweilen", washing_the_mop: "Wast de dweil",
+  going_to_wash_the_mop: "Gaat de dweil wassen", emptying_the_bin: "Leegt de stofbak", sleeping: "Slaapt", unavailable: "Niet bereikbaar"
+};
+const VACUUM_BUSY = /clean|mopping|returning|docking|wash|emptying|room/i;
+
+function findVacuum(states, byId) {
+  const vacuum = states.find(entity => entity.entity_id.startsWith("vacuum."));
+  if (!vacuum) return null;
+  const base = vacuum.entity_id.slice(7);
+  const get = (...names) => names.map(name => byId.get(`sensor.${base}_${name}`) || byId.get(`binary_sensor.${base}_${name}`)).find(Boolean) || null;
+  const raw = String(get("status")?.state || vacuum.state || "").toLowerCase();
+  const battery = number(get("batterij", "battery")?.state ?? vacuum.attributes?.battery_level);
+  const progress = number(get("schoonmaakvoortgang", "cleaning_progress")?.state);
+  const lastEnd = new Date(get("einde_laatste_schoonmaak", "last_clean_end")?.state || "");
+  const problems = [];
+  const vacuumError = String(get("stofzuigerfout", "vacuum_error")?.state || "none").toLowerCase();
+  if (!["none", "unknown", "unavailable", "ok", ""].includes(vacuumError)) problems.push(`Fout: ${vacuumError.replace(/_/g, " ")}`);
+  const dockError = String(get("dock_dock_fout", "dock_dock_error")?.state || "ok").toLowerCase();
+  if (!["ok", "none", "unknown", "unavailable", ""].includes(dockError)) problems.push(`Dock: ${dockError.replace(/_/g, " ")}`);
+  if (get("watertekort", "water_shortage")?.state === "on") problems.push("Schoonwatertank leeg");
+  if (get("dock_vuilwatertank", "dock_dirty_water_box")?.state === "on") problems.push("Vuilwatertank vol");
+  return {
+    name: friendly(vacuum, "Robotstofzuiger"),
+    state: raw,
+    label: VACUUM_NL[raw] || (raw ? raw.charAt(0).toUpperCase() + raw.slice(1).replace(/_/g, " ") : "Onbekend"),
+    busy: VACUUM_BUSY.test(raw) || vacuum.state === "cleaning",
+    battery,
+    progress: progress && progress > 0 && progress < 100 ? progress : null,
+    room: get("huidige_kamer", "current_room")?.state || null,
+    areaM2: number(get("schoonmaakgebied", "cleaning_area")?.state),
+    lastClean: Number.isNaN(lastEnd.getTime()) ? null : lastEnd,
+    problems
+  };
+}
+
 // Automatic discovery for the Smart Home lists. Unavailable entities and
 // anything matching config.homeAssistant.exclude (text or regex) are skipped.
 function discover(states, test) {
@@ -326,6 +418,7 @@ function mapStates(states, areas = []) {
       sustainability: number(pick(null, ZONNEPLAN.sustainability)?.state),
       solarW: value(energy.solar) ? number(value(energy.solar).state) : findSolarPower(states),
       cheapest: cheapestWindow(states),
+      solarForecast: findSolarForecast(states),
       month: {
         usedKwh: number(pick(null, ZONNEPLAN.usedMonth)?.state),
         returnedKwh: number(pick(null, ZONNEPLAN.returnedMonth)?.state),
@@ -365,7 +458,9 @@ function mapStates(states, areas = []) {
     devices: toggles(deviceIds),
     rooms: mapRooms(states, areas, byId),
     cameras: mapCameras(states),
-    waste: mapWaste(states)
+    waste: mapWaste(states),
+    vacuum: findVacuum(states, byId),
+    doorbells: findDoorbells(states)
   };
 }
 
@@ -441,9 +536,52 @@ export async function refreshHomeData() {
   return latest;
 }
 
+// ---------- Doorbell watch ----------
+// The full refresh runs every 30 s; a ring needs to show faster. Every 4 s only
+// the doorbell entities are read. A ring newer than the last one seen (and
+// less than 3 minutes old, so a restart never replays an old ring) fires
+// "homehub:doorbell" with { name, camera }.
+const DOORBELL_MS = 4000;
+const lastRing = new Map();
+let doorbellTimer = null;
+let doorbellBusy = false;
+
+function noticeRing(bell) {
+  if (!bell) return;
+  const previous = lastRing.get(bell.id);
+  const time = bell.stamp ? bell.stamp.getTime() : 0;
+  lastRing.set(bell.id, Math.max(time, previous || 0));
+  if (previous === undefined || !bell.stamp || time <= previous) return;
+  if (Date.now() - bell.stamp.getTime() > 3 * 60000) return;
+  window.dispatchEvent(new CustomEvent("homehub:doorbell", { detail: { name: bell.name, camera: bell.camera, at: bell.stamp } }));
+}
+
+async function pollDoorbells() {
+  const bells = latest?.mode === "live" ? latest.doorbells || [] : [];
+  if (doorbellBusy || !bells.length || !homeAssistantConfigured()) return;
+  doorbellBusy = true;
+  try {
+    const url = homeAssistantUrl();
+    const token = getDeviceSecret("haToken");
+    const entities = await Promise.all(bells.map(bell => fetch(`${url}/api/states/${encodeURIComponent(bell.id)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store"
+    }).then(response => (response.ok ? response.json() : null)).catch(() => null)));
+    const cameraIds = bells.map(bell => bell.camera).filter(Boolean);
+    findDoorbells(entities.filter(Boolean), cameraIds).forEach(noticeRing);
+  } finally {
+    doorbellBusy = false;
+  }
+}
+
 export function startHomeData() {
   if (timer) return;
   refreshHomeData();
+  // Rings seen by the 30-second refresh count too (first sighting = baseline).
+  window.addEventListener("homehub:home-data-change", event => {
+    if (event.detail?.mode === "live") (event.detail.doorbells || []).forEach(noticeRing);
+  });
+  doorbellTimer = setInterval(pollDoorbells, DOORBELL_MS);
   const seconds = Math.max(10, Number(ha().refreshSeconds) || 30);
   timer = setInterval(refreshHomeData, seconds * 1000);
   window.addEventListener("homehub:secrets-change", refreshHomeData);

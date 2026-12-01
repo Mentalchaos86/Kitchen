@@ -129,6 +129,41 @@ export function priceAdvice(curve) {
   return { level, from: nextLow ? nextLow.start : null };
 }
 
+// Price alarm: the stand-out moments, stronger than the cheap/expensive advice.
+// - negative: the all-in price is below zero (you are paid to use power).
+// - peak: a clearly expensive stretch (≥ 25% and ≥ € 0,06 above the median
+//   of the hours still ahead).
+// Returns { now: {type, until} | null, next: {type, from, to} | null } where
+// `next` is the first upcoming negative block, or null without prices.
+const PEAK_FACTOR = 1.25;
+const PEAK_MIN_EUR = 0.06;
+
+export function priceAlarm(curve) {
+  if (!curve?.current) return null;
+  const ahead = curve.hours.filter(hour => !hour.past);
+  const sorted = ahead.map(hour => hour.price).sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const typeOf = hour => hour.price < 0 ? "negative"
+    : hour.price >= median * PEAK_FACTOR && hour.price - median >= PEAK_MIN_EUR ? "peak" : null;
+  const blockEnd = (index, type) => {
+    let end = index;
+    while (ahead[end + 1] && typeOf(ahead[end + 1]) === type) end += 1;
+    return new Date(ahead[end].start.getTime() + 3600000);
+  };
+  const nowIndex = ahead.indexOf(curve.current);
+  const nowType = nowIndex >= 0 ? typeOf(curve.current) : null;
+  const now = nowType ? { type: nowType, until: blockEnd(nowIndex, nowType), price: curve.current.price } : null;
+  let next = null;
+  const start = now?.type === "negative" ? ahead.findIndex(hour => hour.start >= now.until) : nowIndex + 1;
+  for (let index = start < 0 ? ahead.length : start; index < ahead.length; index += 1) {
+    if (typeOf(ahead[index]) === "negative") {
+      next = { type: "negative", from: ahead[index].start, to: blockEnd(index, "negative"), price: ahead[index].price };
+      break;
+    }
+  }
+  return { now, next };
+}
+
 export function startEnergyPrices() {
   if (timer) return;
   loadMarket();

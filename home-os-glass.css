@@ -351,3 +351,28 @@ body:not([data-os-view="agenda"]) .os-detail .os-prices { border: 1px solid var(
   .os-month { padding-left: 0; border-left: 0; }
   .os-chips, .os-dock { flex-wrap: wrap; }
 }
+
+/* ---------- homeos15: price alarm, solar forecast, vacuum, doorbell ---------- */
+.os-tiles.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 1vw; }
+.os-vacuum { margin-bottom: 1vw; }
+.os-vacuum .os-notice { margin-top: 0.8em; }
+.os-camera-ring {
+  position: absolute;
+  top: 1em;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+  padding: 0.6em 1.4em 0.6em 0.8em;
+  color: #1a1205;
+  background: var(--os-accent);
+  border-radius: 999px;
+  box-shadow: 0 0.4em 1.6em rgba(0, 0, 0, 0.45);
+  animation: os-ring-pulse 1.2s ease-in-out infinite alternate;
+}
+.os-camera-ring .os-icon { width: 1.6em; height: 1.6em; }
+.os-camera-ring strong, .os-camera-ring small { display: block; line-height: 1.2; }
+.os-camera-ring strong { font-size: 1.15em; }
+@keyframes os-ring-pulse { from { transform: translateX(-50%) scale(1); } to { transform: translateX(-50%) scale(1.05); } }
+@media (prefers-reduced-motion: reduce) { .os-camera-ring { animation: none; } }
