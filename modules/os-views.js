@@ -8,6 +8,8 @@ import { cheapestUpcoming, getPriceCurve, priceAlarm } from "../services/energy-
 import { getForecast, weatherLabel } from "../services/forecast.js";
 import { nextWaste, vacuumTip } from "./os-home.js";
 import { showView } from "./os-shell.js";
+import { startLiveStream } from "../services/ha-webrtc.js";
+import { config } from "../core/config.js";
 
 const LEVEL_NL = { low: "Laag", normal: "Normaal", high: "Hoog" };
 
@@ -176,7 +178,7 @@ let cameraFails = 0;
 // Fetch the selected camera's snapshot and swap it in once loaded, so the
 // picture never flashes empty. One request at a time (Ring can be slow).
 async function loadCameraImage() {
-  if (cameraBusy || !cameraOpen()) return;
+  if (cameraBusy || !cameraOpen() || live?.status === "live") return;
   const camera = cameraList().find(item => item.id === selectedCamera);
   if (!camera) return;
   cameraBusy = true;
@@ -220,14 +222,17 @@ function renderCamera() {
   const camera = cameras.find(item => item.id === selectedCamera) || cameras[0];
   selectedCamera = camera.id;
   const ringing = ring && Date.now() < ring.until && ring.camera === camera.id;
+  stopLive(false);
   root.innerHTML = `
     <div class="os-glass os-camera-main">
       <img id="osCameraImage" alt="${escapeHtml(camera.name)}">
+      <video id="osCameraVideo" muted autoplay playsinline hidden></video>
       ${ringing ? `<div class="os-camera-ring">${icon("bell")}<span><strong>Er wordt aangebeld</strong><small>${escapeHtml(ring.name)} · ${timeNl(ring.at)}</small></span></div>` : ""}
       <div id="osCameraStatus" class="os-camera-status">Beeld van ${escapeHtml(camera.name)} laden…</div>
-      <div class="os-camera-caption">${icon("camera")}<span>${escapeHtml(camera.name)}</span><small id="osCameraTime">${timeNl(new Date())}</small></div>
+      <div class="os-camera-caption"><span id="osCameraLiveBadge" class="os-live-badge" hidden>LIVE</span>${icon("camera")}<span>${escapeHtml(camera.name)}</span><small id="osCameraTime">${timeNl(new Date())}</small></div>
     </div>
     <div class="os-camera-list">
+      <button type="button" id="osCameraLiveButton" class="os-glass-button os-live-button" data-camera-live>${icon("camera")}<span>Live bekijken</span></button>
       ${cameras.map(item => `<button type="button" class="os-glass-button${item.id === camera.id ? " is-active" : ""}" data-camera="${escapeHtml(item.id)}">${icon("camera")}<span>${escapeHtml(item.name)}</span></button>`).join("")}
     </div>`;
   if (cameraBlobUrl) URL.revokeObjectURL(cameraBlobUrl);
@@ -238,6 +243,69 @@ function renderCamera() {
 
 function refreshCameraImage() {
   loadCameraImage();
+}
+
+// ---------- Live view (WebRTC via Home Assistant) ----------
+// Starts on the "Live bekijken" button or automatically when the doorbell
+// rings. Stops after config.homeOs.liveMinutes (default 3), on another camera,
+// or when leaving the tab; snapshots take over again.
+let live = null;
+let liveTimer = null;
+
+function setLiveUi(state, message = "") {
+  const video = $("osCameraVideo");
+  const image = $("osCameraImage");
+  const badge = $("osCameraLiveBadge");
+  const button = $("osCameraLiveButton");
+  const status = $("osCameraStatus");
+  const on = state === "live";
+  if (video) video.hidden = !on;
+  if (image) image.hidden = on;
+  if (badge) badge.hidden = !on;
+  if (button) {
+    button.classList.toggle("is-active", Boolean(state));
+    button.querySelector("span").textContent = state ? "Stop live" : "Live bekijken";
+  }
+  if (status) {
+    if (state === "connecting") { status.textContent = "Live beeld verbinden…"; status.removeAttribute("hidden"); }
+    else if (message) { status.textContent = message; status.removeAttribute("hidden"); }
+    else if (on) status.setAttribute("hidden", "");
+  }
+}
+
+function stopLive(updateUi = true) {
+  clearTimeout(liveTimer);
+  if (!live) return;
+  const session = live;
+  live = null;
+  session.controller?.stop();
+  if (updateUi) {
+    setLiveUi(null);
+    loadCameraImage();
+  }
+}
+
+function startLive(cameraId) {
+  stopLive(false);
+  const video = $("osCameraVideo");
+  if (!video || !cameraOpen()) return;
+  const session = { camera: cameraId, status: "connecting" };
+  live = session;
+  setLiveUi("connecting");
+  session.controller = startLiveStream(cameraId, video, state => {
+    if (live !== session) return;
+    if (state instanceof Error) {
+      live = null;
+      setLiveUi(null, `Live lukt niet (${state.message}), momentopnamen worden getoond`);
+      loadCameraImage();
+      return;
+    }
+    if (state === "ended") { stopLive(); return; }
+    session.status = state;
+    setLiveUi(state);
+  });
+  const minutes = Number(config.homeOs?.liveMinutes) || 3;
+  liveTimer = setTimeout(() => { if (live === session) stopLive(); }, minutes * 60000);
 }
 
 // ---------- Doorbell → camera ----------
@@ -263,11 +331,12 @@ function onDoorbell(event) {
   if (wasOpen) renderCamera(); else showView("camera");
   clearInterval(cameraTimer);
   cameraTimer = setInterval(refreshCameraImage, 2000);
+  if (config.homeOs?.liveOnDoorbell !== false) startLive(target);
   clearTimeout(ringReturnTimer);
   ringReturnTimer = setTimeout(() => {
     ring = null;
     if (!cameraOpen()) return;
-    if (!wasOpen && lastInteraction < ringStart) showView("home");
+    if (!wasOpen && lastInteraction < ringStart) { stopLive(false); showView("home"); }
     else {
       renderCamera();
       clearInterval(cameraTimer);
@@ -280,6 +349,10 @@ function bindCamera() {
   const root = $("osViewCamera");
   if (!root) return;
   root.addEventListener("click", event => {
+    if (event.target.closest("[data-camera-live]")) {
+      if (live) stopLive(); else startLive(selectedCamera);
+      return;
+    }
     const button = event.target.closest("[data-camera]");
     if (!button) return;
     selectedCamera = button.dataset.camera;
@@ -287,6 +360,7 @@ function bindCamera() {
     root.querySelector(`[data-camera="${CSS.escape(selectedCamera)}"]`)?.focus();
   });
   window.addEventListener("homehub:view-change", () => {
+    if (!cameraOpen()) stopLive(false);
     clearInterval(cameraTimer);
     cameraTimer = null;
     renderCamera();

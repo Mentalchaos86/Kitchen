@@ -207,40 +207,12 @@ body[data-os-view="agenda"] .os-time { font-size: 1.5em; font-weight: 600; }
 .os-weather-day-emoji { font-size: 1.4em; }
 .os-weather-day small { color: var(--os-muted); }
 
-/* ---------- Energy ring ---------- */
+/* ---------- Energy card ---------- */
 .os-energy { display: flex; flex-direction: column; }
-.os-ring { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; }
-.os-ring svg { width: 100%; height: 100%; }
-.os-ring circle { fill: none; stroke-width: 11; stroke-linecap: round; }
-.os-ring-track { stroke: rgba(255, 255, 255, 0.12); }
-.os-ring-fill { stroke: var(--os-accent); filter: drop-shadow(0 0 6px rgba(255, 122, 26, 0.55)); transition: stroke-dasharray 0.8s ease; }
-.os-ring circle.os-ring-knob { fill: #fff; stroke: var(--os-accent); stroke-width: 3; }
-.os-ring.is-export .os-ring-fill { stroke: var(--os-price-low); filter: drop-shadow(0 0 6px rgba(76, 195, 138, 0.5)); }
-.os-ring.is-export circle.os-ring-knob { stroke: var(--os-price-low); }
-.os-ring-centre { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
-.os-ring-label { font-size: 0.72em; color: var(--os-muted); }
-.os-ring-value { font-size: 1.85em; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.os-ring-value small { margin-left: 0.15em; font-size: 0.42em; font-weight: 500; color: var(--os-muted); }
-.os-ring-sub { display: flex; align-items: center; margin-top: 0.2em; font-size: 0.66em; color: var(--os-muted); }
 .os-dot { display: inline-block; width: 0.6em; height: 0.6em; margin-right: 0.4em; border-radius: 50%; }
 .os-dot.is-low { background: var(--os-price-low); }
 .os-dot.is-normal { background: var(--os-price-normal); }
 .os-dot.is-high { background: var(--os-price-high); }
-.os-energy-pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5em; margin-top: 0.5em; }
-.os-energy-pill {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.1em;
-  min-width: 0;
-  padding: 0.45em 0.2em;
-  background: rgba(255, 255, 255, 0.07);
-  border-radius: 0.9em;
-}
-.os-energy-pill .os-icon { width: 1.1em; height: 1.1em; color: var(--os-muted); }
-.os-energy-pill.is-active .os-icon { color: var(--os-accent); }
-.os-energy-pill strong { font-size: 0.85em; white-space: nowrap; }
-.os-energy-pill small { max-width: 100%; overflow: hidden; font-size: 0.65em; white-space: nowrap; text-overflow: ellipsis; color: var(--os-muted); }
 
 /* ---------- Rooms ---------- */
 .os-room { display: flex; align-items: center; gap: 0.7em; padding: 0.42em 0; border-bottom: 1px solid var(--os-border); }
@@ -376,3 +348,114 @@ body:not([data-os-view="agenda"]) .os-detail .os-prices { border: 1px solid var(
 .os-camera-ring strong { font-size: 1.15em; }
 @keyframes os-ring-pulse { from { transform: translateX(-50%) scale(1); } to { transform: translateX(-50%) scale(1.05); } }
 @media (prefers-reduced-motion: reduce) { .os-camera-ring { animation: none; } }
+
+/* ---------- homeos16: living glass background ---------- */
+/* Slowly drifting colour light behind the glass cards. The colours follow
+   body[data-os-mood] (day / night / cheap / expensive) and fade between them.
+   body.os-low-power (set when the TV renders slowly) freezes the motion. */
+@property --aur-1 { syntax: "<color>"; inherits: true; initial-value: #ff7a1a; }
+@property --aur-2 { syntax: "<color>"; inherits: true; initial-value: #ffb347; }
+@property --aur-3 { syntax: "<color>"; inherits: true; initial-value: #ff4f6d; }
+@property --aur-4 { syntax: "<color>"; inherits: true; initial-value: #3d7bff; }
+body { --aur-1: #ff7a1a; --aur-2: #ffb347; --aur-3: #ff4f6d; --aur-4: #3d7bff; transition: --aur-1 6s ease, --aur-2 6s ease, --aur-3 6s ease, --aur-4 6s ease; }
+body[data-os-mood="night"] { --aur-1: #5b3cff; --aur-2: #1f6feb; --aur-3: #ff6a1a; --aur-4: #9b3ffc; }
+body[data-os-mood="cheap"] { --aur-1: #22c983; --aur-2: #17b5a8; --aur-3: #ff7a1a; --aur-4: #8fe05a; }
+body[data-os-mood="expensive"] { --aur-1: #ff3d3d; --aur-2: #ff7a1a; --aur-3: #d6336c; --aur-4: #ffb020; }
+
+.os-app { isolation: isolate; overflow: hidden; }
+.os-aurora { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+body[data-os-view="agenda"] .os-aurora { display: none; }
+.os-aurora i {
+  position: absolute;
+  width: 70vmax;
+  height: 70vmax;
+  border-radius: 50%;
+  opacity: 0.34;
+  will-change: transform;
+  animation: os-drift 46s ease-in-out infinite alternate;
+}
+.os-aurora i:nth-child(1) { left: -22vmax; top: -30vmax; background: radial-gradient(closest-side, var(--aur-1), transparent); }
+.os-aurora i:nth-child(2) { right: -26vmax; bottom: -34vmax; opacity: 0.42; background: radial-gradient(closest-side, var(--aur-2), transparent); animation-duration: 58s; animation-delay: -12s; }
+.os-aurora i:nth-child(3) { left: 28vw; top: 18vh; width: 48vmax; height: 48vmax; opacity: 0.2; background: radial-gradient(closest-side, var(--aur-3), transparent); animation-duration: 64s; animation-delay: -30s; }
+.os-aurora i:nth-child(4) { right: 8vw; top: -24vmax; width: 52vmax; height: 52vmax; opacity: 0.18; background: radial-gradient(closest-side, var(--aur-4), transparent); animation-duration: 72s; animation-delay: -45s; }
+/* A soft light sweep over the glass every so often. */
+.os-aurora::after {
+  content: "";
+  position: absolute;
+  inset: -50%;
+  background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, 0.045) 50%, transparent 58%);
+  animation: os-sheen 22s ease-in-out infinite;
+}
+@keyframes os-drift {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(8vw, 6vh, 0) scale(1.12); }
+  100% { transform: translate3d(-6vw, 10vh, 0) scale(0.94); }
+}
+@keyframes os-sheen {
+  0%, 60% { transform: translateX(-40%); }
+  100% { transform: translateX(40%); }
+}
+body.os-low-power .os-aurora i,
+body.os-low-power .os-aurora::after { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .os-aurora i, .os-aurora::after { animation: none; }
+}
+/* Slightly clearer glass so the light shows through. */
+body:not([data-os-view="agenda"]) .os-app { --os-card: rgba(255, 255, 255, 0.06); --os-border: rgba(255, 255, 255, 0.11); }
+.os-glass { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), inset 0 0 0 1px rgba(255, 255, 255, 0.02), 0 12px 32px rgba(0, 0, 0, 0.3); }
+
+/* ---------- Energy flow (Home card) ---------- */
+.os-flow { position: relative; flex: 1; min-height: 0; margin: 0.2em 0 0.4em; }
+.os-flow > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.os-flow-line { fill: none; stroke: rgba(255, 255, 255, 0.12); stroke-width: 3; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.os-flow-line.is-active {
+  stroke: var(--flow-color);
+  stroke-dasharray: 3 9;
+  filter: drop-shadow(0 0 3px var(--flow-color));
+  animation: os-flow var(--flow-speed, 1.6s) linear infinite;
+}
+.os-flow-line.is-reverse { animation-direction: reverse; }
+@keyframes os-flow { to { stroke-dashoffset: -24; } }
+.os-flow-node { position: absolute; display: flex; flex-direction: column; align-items: center; gap: 0.25em; transform: translate(-50%, -1.15em); text-align: center; white-space: nowrap; }
+.os-flow-node.is-sun { flex-direction: row; gap: 0.5em; transform: translate(-1.15em, -50%); text-align: left; }
+.os-flow-dot { display: grid; place-items: center; width: 2.3em; height: 2.3em; color: var(--os-muted); background: #1c1d21; border: 1px solid var(--os-border); border-radius: 50%; transition: background-color 0.6s ease, box-shadow 0.6s ease; }
+.os-flow-dot .os-icon { width: 1.15em; height: 1.15em; }
+.os-flow-node.is-active .os-flow-dot { color: #14110d; background: var(--flow-color); border-color: transparent; box-shadow: 0 0 18px color-mix(in srgb, var(--flow-color) 60%, transparent); }
+.os-flow-node.is-home .os-flow-dot { width: 2.9em; height: 2.9em; }
+.os-flow-node.is-home { transform: translate(-50%, -1.45em); }
+.os-flow-text strong { display: block; font-size: 0.82em; font-variant-numeric: tabular-nums; }
+.os-flow-text small { display: block; font-size: 0.64em; color: var(--os-muted); }
+.os-flow-node.is-home .os-flow-text strong { font-size: 1.05em; }
+.os-flow-forecast { display: flex; align-items: center; gap: 0.4em; font-size: 0.72em; color: var(--os-text); }
+.os-flow-forecast .os-icon { width: 1.1em; height: 1.1em; color: var(--os-price-low); }
+.os-flow-price { display: flex; align-items: center; margin-top: 0.25em; font-size: 0.68em; color: var(--os-muted); }
+
+/* ---------- Morning briefing / evening summary (Home hero) ---------- */
+.os-brief { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.os-brief .os-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1em; }
+.os-brief .os-card-head h2 { font-size: 1.3em; }
+.os-brief-tag { font-size: 0.7em; color: var(--os-accent); text-transform: uppercase; letter-spacing: 0.08em; }
+.os-brief-lines { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(3.6em, auto); gap: 0.55em 1em; align-content: start; }
+.os-brief-line { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 0.65em; align-items: center; min-width: 0; padding: 0.45em 0.6em; background: rgba(255, 255, 255, 0.035); border: 1px solid var(--os-border); border-radius: 0.9em; }
+.os-brief-icon { grid-row: 1 / 3; display: grid; place-items: center; width: 2em; height: 2em; color: var(--os-text); background: rgba(255, 255, 255, 0.08); border-radius: 50%; }
+.os-brief-icon .os-icon { width: 1.05em; height: 1.05em; }
+.os-brief-label { font-size: 0.66em; color: var(--os-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.os-brief-value { min-width: 0; }
+.os-brief-value strong,
+.os-brief-value small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.os-brief-value strong { font-size: 0.92em; }
+.os-brief-value small { font-size: 0.7em; color: var(--os-muted); }
+.os-brief-line.is-good .os-brief-icon { color: #0d1a12; background: var(--os-price-low); }
+.os-brief-line.is-bad .os-brief-icon { color: #fff; background: var(--os-price-high); }
+.os-brief-line.is-warn .os-brief-icon { color: #1a1205; background: var(--os-warn); }
+.os-brief-line.is-info .os-brief-icon { color: #fff; background: var(--os-info); }
+.os-brief-line.is-muted { opacity: 0.7; }
+
+/* ---------- Camera live view ---------- */
+.os-camera-main video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.os-camera-main video[hidden], .os-camera-main img[hidden] { display: none; }
+.os-live-badge { padding: 0.1em 0.55em; font-size: 0.75em; font-weight: 700; letter-spacing: 0.06em; color: #fff; background: #e0473f; border-radius: 0.4em; animation: os-live-blink 1.6s ease-in-out infinite; }
+.os-live-badge[hidden] { display: none; }
+@keyframes os-live-blink { 50% { opacity: 0.55; } }
+.os-live-button { margin-bottom: 0.5em; }
+.os-live-button.is-active { color: #fff; background: #e0473f; border-color: #e0473f; }

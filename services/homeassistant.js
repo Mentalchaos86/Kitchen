@@ -228,15 +228,21 @@ function findBatteries(states) {
       : battery === null ? null : -battery; // Anker battery power: + = laden
     const name = String(entity.attributes?.friendly_name || "Solarbank")
       .replace(/\s*state of charge\s*$/i, "").trim();
-    return { id: entity.entity_id, name, level: number(entity.state), powerW };
+    // Stored energy (Wh) → capacity; fallback 2688 Wh (Solarbank 3 E2700 Pro).
+    const level = number(entity.state);
+    const stored = byId.get(`${base}_battery_energy${tail}`);
+    let energyWh = stored ? number(stored.state) : null;
+    if (energyWh !== null && stored.attributes?.unit_of_measurement === "kWh") energyWh *= 1000;
+    const capacityWh = energyWh !== null && level >= 5 ? Math.round(energyWh / (level / 100)) : (ha().energy?.batteryCapacityWh || 2688);
+    return { id: entity.entity_id, name, level, powerW, energyWh, capacityWh };
   }).sort((a, b) => a.id.localeCompare(b.id, "nl", { numeric: true }));
   // Identical models (2x Solarbank 3 E2700 Pro) become "Solarbank 1", "Solarbank 2".
   const counts = list.reduce((map, item) => map.set(item.name, (map.get(item.name) || 0) + 1), new Map());
   const seen = new Map();
-  return list.map(({ name, level, powerW }) => {
-    if (counts.get(name) < 2) return { name, level, powerW };
+  return list.map(({ id, name, ...rest }) => {
+    if (counts.get(name) < 2) return { name, ...rest };
     seen.set(name, (seen.get(name) || 0) + 1);
-    return { name: `Solarbank ${seen.get(name)}`, level, powerW };
+    return { name: `Solarbank ${seen.get(name)}`, ...rest };
   });
 }
 
@@ -300,7 +306,19 @@ const VACUUM_NL = {
   paused: "Gepauzeerd", error: "Fout", mopping: "Is aan het dweilen", washing_the_mop: "Wast de dweil",
   going_to_wash_the_mop: "Gaat de dweil wassen", emptying_the_bin: "Leegt de stofbak", sleeping: "Slaapt", unavailable: "Niet bereikbaar"
 };
-const VACUUM_BUSY = /clean|mopping|returning|docking|wash|emptying|room/i;
+// Roborock dock / vacuum error codes (HA state values) in plain Dutch.
+const DOCK_ERRORS_NL = {
+  water_empty: "Schoonwatertank leeg", waste_water_tank_full: "Vuilwatertank vol", dirty_tank_latch_open: "Vuilwatertank zit los",
+  no_dustbin: "Stofzak ontbreekt", duct_blockage: "Afzuigkanaal verstopt", water_level_sensor_stuck: "Watersensor zit vast",
+  cleaning_tank_full_or_blocked: "Reinigingsbak vol of verstopt", dirty_tank_level_sensor_stuck: "Sensor vuilwatertank zit vast"
+};
+const VACUUM_ERRORS_NL = {
+  main_brush_jammed: "Hoofdborstel zit vast", side_brush_jammed: "Zijborstel zit vast", wheels_jammed: "Wielen zitten vast",
+  robot_trapped: "Robot zit vast", dustbin_not_installed: "Stofbak ontbreekt", filter_blocked: "Filter verstopt",
+  low_battery: "Batterij bijna leeg", clean_mop_pad: "Dweil reinigen", water_box_empty: "Watertank leeg",
+  clean_auto_empty_dock: "Dock legen", strainer_error: "Zeef verstopt", cliff_sensor_error: "Valsensor vuil"
+};
+const VACUUM_BUSY =/clean|mopping|returning|docking|wash|emptying|room/i;
 
 function findVacuum(states, byId) {
   const vacuum = states.find(entity => entity.entity_id.startsWith("vacuum."));
@@ -312,12 +330,13 @@ function findVacuum(states, byId) {
   const progress = number(get("schoonmaakvoortgang", "cleaning_progress")?.state);
   const lastEnd = new Date(get("einde_laatste_schoonmaak", "last_clean_end")?.state || "");
   const problems = [];
+  const add = text => { if (!problems.includes(text)) problems.push(text); };
   const vacuumError = String(get("stofzuigerfout", "vacuum_error")?.state || "none").toLowerCase();
-  if (!["none", "unknown", "unavailable", "ok", ""].includes(vacuumError)) problems.push(`Fout: ${vacuumError.replace(/_/g, " ")}`);
+  if (!["none", "unknown", "unavailable", "ok", ""].includes(vacuumError)) add(VACUUM_ERRORS_NL[vacuumError] || `Fout: ${vacuumError.replace(/_/g, " ")}`);
   const dockError = String(get("dock_dock_fout", "dock_dock_error")?.state || "ok").toLowerCase();
-  if (!["ok", "none", "unknown", "unavailable", ""].includes(dockError)) problems.push(`Dock: ${dockError.replace(/_/g, " ")}`);
-  if (get("watertekort", "water_shortage")?.state === "on") problems.push("Schoonwatertank leeg");
-  if (get("dock_vuilwatertank", "dock_dirty_water_box")?.state === "on") problems.push("Vuilwatertank vol");
+  if (!["ok", "none", "unknown", "unavailable", ""].includes(dockError)) add(DOCK_ERRORS_NL[dockError] || `Dock: ${dockError.replace(/_/g, " ")}`);
+  if (get("watertekort", "water_shortage")?.state === "on") add("Schoonwatertank leeg");
+  if (get("dock_vuilwatertank", "dock_dirty_water_box")?.state === "on") add("Vuilwatertank vol");
   return {
     name: friendly(vacuum, "Robotstofzuiger"),
     state: raw,
@@ -503,6 +522,78 @@ async function fetchAreas(url, token) {
   return list;
 }
 
+// ---------- Today's totals ----------
+// Counters that only go up (per month or lifetime). Today = value now − value
+// at local midnight; the midnight values come from the HA history (one small
+// request per counter set, cached for the day). A counter that reset (new
+// month) counts from zero.
+const COUNTERS = {
+  solarKwh: entity => /envoy.*_lifetime_energy_production$/i.test(entity.entity_id),
+  savingsEur: entity => /system.*_cost_savings$/i.test(entity.entity_id),
+  usedKwh: entity => ZONNEPLAN.usedMonth.test(friendly(entity, "")),
+  returnedKwh: entity => ZONNEPLAN.returnedMonth.test(friendly(entity, "")),
+  costEur: entity => ZONNEPLAN.costMonth.test(friendly(entity, ""))
+};
+let baseline = { day: "", values: {}, at: 0 };
+
+function counterValue(entity) {
+  const value = number(entity?.state);
+  if (value === null) return null;
+  const unit = entity.attributes?.unit_of_measurement;
+  return unit === "MWh" ? value * 1000 : unit === "Wh" ? value / 1000 : value;
+}
+
+async function fetchBaseline(url, token, ids, units) {
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const day = midnight.toDateString();
+  const key = Object.values(ids).join(",");
+  if (baseline.day === day && baseline.key === key && (Object.keys(baseline.values).length || Date.now() - baseline.at < 10 * 60000)) return baseline.values;
+  const values = {};
+  try {
+    const end = new Date(midnight.getTime() + 60000);
+    const query = `filter_entity_id=${encodeURIComponent(key)}&end_time=${encodeURIComponent(end.toISOString())}&minimal_response&no_attributes`;
+    const response = await fetch(`${url}/api/history/period/${encodeURIComponent(midnight.toISOString())}?${query}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (response.ok) {
+      const history = await response.json();
+      (history || []).forEach(series => {
+        const first = (series || []).find(item => Number.isFinite(Number.parseFloat(item.state)));
+        const id = series?.[0]?.entity_id;
+        const name = Object.keys(ids).find(item => ids[item] === id);
+        if (first && name) values[name] = counterValue({ state: first.state, attributes: { unit_of_measurement: units[name] } });
+      });
+    }
+  } catch (error) {
+    console.warn("[HomeAssistant] history", error);
+  }
+  baseline = { day, key, values, at: Date.now() };
+  return values;
+}
+
+async function addToday(data, states, url, token) {
+  const ids = {};
+  const now = {};
+  const units = {};
+  Object.entries(COUNTERS).forEach(([name, test]) => {
+    const entity = states.find(item => item.entity_id.startsWith("sensor.") && test(item));
+    if (!entity || counterValue(entity) === null) return;
+    ids[name] = entity.entity_id;
+    now[name] = counterValue(entity);
+    units[name] = entity.attributes?.unit_of_measurement;
+  });
+  if (!Object.keys(ids).length) return data;
+  const start = await fetchBaseline(url, token, ids, units);
+  const today = {};
+  Object.keys(now).forEach(name => {
+    if (!Number.isFinite(start[name])) return;
+    today[name] = now[name] >= start[name] ? now[name] - start[name] : now[name];
+  });
+  data.energy.today = today;
+  return data;
+}
+
 async function fetchLive() {
   const url = homeAssistantUrl();
   const token = getDeviceSecret("haToken");
@@ -515,7 +606,8 @@ async function fetchLive() {
     });
     if (!response.ok) throw new Error(`Home Assistant antwoordde ${response.status}`);
     const states = await response.json();
-    return mapStates(states, await fetchAreas(url, token));
+    const data = mapStates(states, await fetchAreas(url, token));
+    return addToday(data, states, url, token);
   } finally {
     clearTimeout(timeout);
   }

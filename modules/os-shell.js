@@ -164,6 +164,26 @@ function bindConnectionSettings() {
   showStored();
 }
 
+// The moving glass background costs GPU time (every glass card re-blurs what
+// moves behind it). Measure the frame rate for 4 s; under ~40 fps the motion
+// stops (body.os-low-power). config.homeOs.background: "auto" | "animated" | "static".
+function checkPerformance() {
+  const choice = os().background || "auto";
+  document.body.classList.toggle("os-low-power", choice === "static");
+  if (choice !== "auto" || !window.requestAnimationFrame) return;
+  let frames = 0;
+  let start = 0;
+  const tick = time => {
+    if (!start) start = time;
+    frames += 1;
+    if (time - start < 4000) { requestAnimationFrame(tick); return; }
+    const fps = frames / ((time - start) / 1000);
+    if (fps < 40) document.body.classList.add("os-low-power");
+    console.info(`[HomeOS] ${fps.toFixed(0)} fps${fps < 40 ? " → achtergrond staat stil" : ""}`);
+  };
+  setTimeout(() => requestAnimationFrame(tick), 6000);
+}
+
 function decorate() {
   document.querySelectorAll("[data-os-icon]").forEach(element => {
     element.insertAdjacentHTML("afterbegin", icon(element.dataset.osIcon));
@@ -173,6 +193,7 @@ function decorate() {
 export function initOsShell() {
   decorate();
   applyTone();
+  checkPerformance();
   updateClock();
 
   document.querySelectorAll("[data-os-view]").forEach(tab => {

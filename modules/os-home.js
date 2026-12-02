@@ -10,6 +10,8 @@ import { getRain } from "../services/rain.js";
 import { getForecast, weatherLabel } from "../services/forecast.js";
 import { icon } from "./os-icons.js";
 import { priceChart } from "./os-views.js";
+import { batteryForecast, briefingHtml, heroMode, lightsCheck, summaryHtml } from "./os-insights.js";
+import { config } from "../core/config.js";
 import { batteryState, count, dayLabel, decimal, euro, euroPerKwh, kw, timeNl } from "./os-format.js";
 
 let monthEvents = null;
@@ -132,8 +134,14 @@ function renderChips() {
     const battery = mainBattery(data.energy);
     if (battery) {
       const power = Number.isFinite(battery.powerW) && Math.abs(battery.powerW) >= 20 ? ` · ${kw(Math.abs(battery.powerW))}` : "";
-      chips.push({ tone: battery.level >= 20 ? "good" : "bad", icon: "battery", title: `${battery.name} ${Math.round(battery.level)}%`, sub: `${batteryState(battery.powerW)}${power}` });
+      const outlook = batteryForecast(data.energy);
+      const sub = outlook && ["charging", "delivering"].includes(outlook.type) ? outlook.text : `${batteryState(battery.powerW)}${power}`;
+      chips.push({ tone: battery.level >= 20 ? "good" : "bad", icon: "battery", title: `${battery.name} ${Math.round(battery.level)}%`, sub });
     }
+
+    // Evening: lights still on (from config.homeOs.lightsCheckHour, default 22).
+    const lights = lightsCheck(data);
+    if (lights) chips.unshift({ tone: "warn", icon: "bulb", title: lights.title, sub: lights.text });
   }
 
   const rain = rainText(getRain());
@@ -176,10 +184,30 @@ function renderChips() {
 
 // ---------- Hero: hourly price chart (cameras have their own tab) ----------
 
+// Morning: briefing, evening: day summary (live data only), otherwise prices.
 function renderHero() {
   const root = $("osCardHero");
   if (!root) return;
-  root.innerHTML = priceChart(getHomeData()?.energy || {});
+  const data = live();
+  const mode = data ? heroMode() : "chart";
+  root.dataset.mode = mode;
+  root.innerHTML = mode === "briefing" ? briefingHtml(data, eventsSource())
+    : mode === "summary" ? summaryHtml(data, eventsSource())
+    : priceChart(getHomeData()?.energy || {});
+}
+
+// Background mood: follows the price (cheap = green glow, expensive = red)
+// and the time of day (night = deep blue). Read by home-os-glass.css.
+function updateMood() {
+  const data = live();
+  const curve = data ? getPriceCurve(data.energy?.priceEur) : null;
+  const alarm = priceAlarm(curve);
+  const level = curve?.current?.level;
+  const hour = new Date().getHours();
+  const night = hour >= (config.homeOs?.nightStartHour ?? 20) || hour < (config.homeOs?.dayStartHour ?? 7);
+  document.body.dataset.osMood = alarm?.now?.type === "negative" || level === "low" ? "cheap"
+    : alarm?.now?.type === "peak" || level === "high" ? "expensive"
+    : night ? "night" : "day";
 }
 
 // ---------- Weather ----------
@@ -215,11 +243,8 @@ function renderWeather() {
     </div>`;
 }
 
-// ---------- Energy ring ----------
+// ---------- Energy card: live flow + battery forecast + price ----------
 
-const RING_R = 84;
-const RING_C = 2 * Math.PI * RING_R;
-const RING_ARC = RING_C * 0.75;
 
 function renderEnergy() {
   const root = $("osCardEnergy");
@@ -228,41 +253,62 @@ function renderEnergy() {
   const energy = data?.energy || {};
   const curve = getPriceCurve(energy.priceEur);
   const level = curve?.current?.level || null;
-  const power = energy.powerW;
-  const hasPower = Number.isFinite(power);
-  const exporting = hasPower && power < 0;
-  const fraction = hasPower ? Math.min(1, Math.abs(power) / Math.max(4000, Math.abs(power))) : 0;
-  const angle = (135 + 270 * fraction) * Math.PI / 180;
-  const knobX = 100 + RING_R * Math.cos(angle);
-  const knobY = 100 + RING_R * Math.sin(angle);
   const battery = mainBattery(energy);
   const cheapest = energy.cheapest || cheapestUpcoming(energy.priceEur);
 
-  const centre = hasPower
-    ? `<div class="os-ring-label">${exporting ? "Teruglevering" : "Verbruik nu"}</div>
-       <div class="os-ring-value">${decimal(Math.abs(power) / 1000, 2)}<small>kW</small></div>`
-    : `<div class="os-ring-label">Stroom nu</div>
-       <div class="os-ring-value">${Number.isFinite(energy.priceEur) ? decimal(energy.priceEur, 2) : "—"}<small>€/kWh</small></div>`;
-  const priceLine = hasPower && Number.isFinite(energy.priceEur)
-    ? `<div class="os-ring-sub">${level ? `<i class="os-dot is-${level}"></i>` : ""}${euroPerKwh(energy.priceEur)}${level ? ` · ${LEVEL_NL[level]}` : ""}</div>`
-    : level ? `<div class="os-ring-sub"><i class="os-dot is-${level}"></i>${LEVEL_NL[level]}</div>` : "";
-
-  const pill = (iconName, value, label, extra = "") => `<div class="os-energy-pill ${extra}" title="${escapeHtml(label)}">${icon(iconName)}<strong>${escapeHtml(value)}</strong><small>${escapeHtml(label)}</small></div>`;
+  const forecast = batteryForecast(energy);
+  const priceLine = Number.isFinite(energy.priceEur)
+    ? `<div class="os-flow-price">${level ? `<i class="os-dot is-${level}"></i>` : ""}${euroPerKwh(energy.priceEur)}${level ? ` · ${LEVEL_NL[level]}` : ""}${cheapest ? ` · goedkoopst ${cheapest.day === "morgen" ? "morgen " : ""}${cheapest.from}` : ""}</div>`
+    : "";
 
   root.innerHTML = `
     <div class="os-card-head"><h2>Energie</h2>${demoBadge()}</div>
-    <div class="os-ring${exporting ? " is-export" : ""}">
-      <svg viewBox="0 0 200 200" aria-hidden="true">
-        <circle class="os-ring-track" cx="100" cy="100" r="${RING_R}" stroke-dasharray="${RING_ARC.toFixed(1)} ${RING_C.toFixed(1)}" transform="rotate(135 100 100)"/>
-        ${hasPower ? `<circle class="os-ring-fill" cx="100" cy="100" r="${RING_R}" stroke-dasharray="${(RING_ARC * fraction).toFixed(1)} ${RING_C.toFixed(1)}" transform="rotate(135 100 100)"/>
-        <circle class="os-ring-knob" cx="${knobX.toFixed(1)}" cy="${knobY.toFixed(1)}" r="7"/>` : ""}
+    ${energyFlow(energy, battery)}
+    ${forecast && forecast.type !== "idle" ? `<div class="os-flow-forecast">${icon("battery")}Batterijen ${escapeHtml(forecast.text)}</div>` : ""}
+    ${priceLine}`;
+}
+
+// ---------- Energy flow (Zon / Batterij / Net → Huis) ----------
+// Animated lines show where power goes right now; speed follows the power.
+// Positions in % of the flow area, so it fits a tall or a wide card.
+const FLOW = { sun: [50, 13], home: [50, 52], battery: [17, 80], grid: [83, 80] };
+
+function flowLine(from, watts, toHome, color) {
+  const [x1, y1] = FLOW[from];
+  const [x2, y2] = FLOW.home;
+  const active = Number.isFinite(watts) && Math.abs(watts) >= 20;
+  const speed = Math.max(0.5, 2.6 - Math.abs(watts || 0) / 900).toFixed(2);
+  return `<path class="os-flow-line${active ? " is-active" : ""}${active && !toHome ? " is-reverse" : ""}" d="M${x1} ${y1} L${x2} ${y2}" style="--flow-color:${color};--flow-speed:${speed}s"/>`;
+}
+
+function flowNode(key, iconName, label, value, active, color) {
+  const [x, y] = FLOW[key];
+  return `<div class="os-flow-node is-${key}${active ? " is-active" : ""}" style="left:${x}%;top:${y}%;--flow-color:${color}">
+      <span class="os-flow-dot">${icon(iconName)}</span>
+      <span class="os-flow-text"><strong>${escapeHtml(value)}</strong><small>${escapeHtml(label)}</small></span>
+    </div>`;
+}
+
+function energyFlow(energy, battery) {
+  const solar = Number.isFinite(energy.solarW) ? Math.max(0, energy.solarW) : null;
+  const grid = Number.isFinite(energy.powerW) ? energy.powerW : null;            // + afname
+  const store = battery && Number.isFinite(battery.powerW) ? battery.powerW : null; // + levert
+  const parts = [solar, grid, store].filter(Number.isFinite);
+  const home = parts.length ? Math.max(0, parts.reduce((sum, watts) => sum + watts, 0)) : null;
+  const colors = { sun: "#ffc23a", battery: "#4cc38a", grid: grid !== null && grid < 0 ? "#4cc38a" : "#4a9df8", home: "#ff7a1a" };
+  const gridLabel = grid === null ? "net" : grid < -20 ? "teruglevering" : grid > 20 ? "van het net" : "net";
+  const batteryLabel = battery ? `${Math.round(battery.level)}% · ${batteryState(battery.powerW)}` : "batterij";
+  return `
+    <div class="os-flow" role="img" aria-label="Energiestroom: zon ${kw(solar)}, net ${kw(grid)}, batterij ${batteryLabel}, huis ${kw(home)}">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        ${flowLine("sun", solar, true, colors.sun)}
+        ${flowLine("battery", store, (store || 0) > 0, colors.battery)}
+        ${flowLine("grid", grid, (grid || 0) > 0, colors.grid)}
       </svg>
-      <div class="os-ring-centre">${centre}${priceLine}</div>
-    </div>
-    <div class="os-energy-pills">
-      ${pill("battery", battery ? `${Math.round(battery.level)}%` : "—", battery ? batteryState(battery.powerW) : "batterij", battery && Math.abs(battery.powerW || 0) >= 20 ? "is-active" : "")}
-      ${pill("sun", Number.isFinite(energy.solarW) ? kw(energy.solarW) : "—", "zon", energy.solarW > 20 ? "is-active" : "")}
-      ${pill("euro", cheapest ? cheapest.from : "—", cheapest?.day === "morgen" ? "goedkoopst morgen" : "goedkoopst")}
+      ${flowNode("sun", "sun", "zon", solar === null ? "—" : kw(solar), solar > 20, colors.sun)}
+      ${flowNode("battery", "battery", batteryLabel, store === null ? "—" : kw(Math.abs(store)), Math.abs(store || 0) >= 20, colors.battery)}
+      ${flowNode("grid", "energy", gridLabel, grid === null ? "—" : kw(Math.abs(grid)), Math.abs(grid || 0) >= 20, colors.grid)}
+      ${flowNode("home", "home", "verbruik huis", home === null ? "—" : kw(home), true, colors.home)}
     </div>`;
 }
 
@@ -465,14 +511,16 @@ export function initOsHome() {
     renderShortcuts();
     renderDock();
   });
-  window.addEventListener("homehub:prices-change", () => { renderChips(); renderEnergy(); renderHero(); });
-  window.addEventListener("homehub:forecast-change", renderWeather);
+  window.addEventListener("homehub:prices-change", () => { renderChips(); renderEnergy(); renderHero(); updateMood(); });
+  window.addEventListener("homehub:forecast-change", () => { renderWeather(); renderHero(); });
+  window.addEventListener("homehub:home-data-change", updateMood);
   window.addEventListener("homehub:rain-change", () => { renderChips(); renderWeather(); });
-  window.addEventListener("homehub:agenda-change", () => { renderChips(); renderAgenda(); });
-  window.addEventListener("homehub:month-events", event => { monthEvents = event.detail || []; renderChips(); renderAgenda(); });
+  window.addEventListener("homehub:agenda-change", () => { renderChips(); renderAgenda(); renderHero(); });
+  window.addEventListener("homehub:month-events", event => { monthEvents = event.detail || []; renderChips(); renderAgenda(); renderHero(); });
   window.addEventListener("homehub:focus-change", renderChips);
   window.addEventListener("homehub:household-change", renderDock);
-  setInterval(() => { renderChips(); renderAgenda(); }, 60000);
+  setInterval(() => { renderChips(); renderAgenda(); renderHero(); updateMood(); }, 60000);
+  updateMood();
   const countdown = $("countdownValue");
   if (countdown && "MutationObserver" in window) {
     new MutationObserver(renderChips).observe(countdown, { childList: true, characterData: true, subtree: true });

@@ -96,7 +96,20 @@ window.DASHBOARD_CONFIG = {
     returnHomeAfterMinutes: 5,
     appearance: "dark",      // auto | light | dark
     dayStartHour: 7,
-    nightStartHour: 20
+    nightStartHour: 20,
+    // Moving glass background: "auto" stops the motion when the TV renders
+    // slowly, "animated" always moves, "static" never moves.
+    background: "auto",
+    // Big card on Home: morning briefing (from–to hour), day summary from
+    // summaryFromHour, the hourly price chart in between.
+    briefingHours: [6, 10],
+    summaryFromHour: 20,
+    // From this hour Home warns about lights that are still on.
+    lightsCheckHour: 22,
+    // Camera live view (Ring via Home Assistant): stops after these minutes;
+    // liveOnDoorbell = start live view automatically when someone rings.
+    liveMinutes: 3,
+    liveOnDoorbell: true
   },
 
   homeAssistant: {
@@ -114,7 +127,9 @@ window.DASHBOARD_CONFIG = {
       // { name: "Solarbank 1", level: "sensor.xxx_state_of_charge", power: "sensor.xxx_charging_power", invert: true }
       // Dashboard convention: power negative = laden, positive = levert;
       // invert: true flips a sensor that reports charging as positive.
-      batteries: []
+      batteries: [],
+      // Battery forecast ("genoeg tot 23:00"): the level the Solarbanks stop at.
+      batteryReservePercent: 10
     },
     // Empty = show everything Home Assistant has (lights, temperature sensors,
     // switches). Fill in entity IDs to show only those, in that order.
@@ -127,7 +142,8 @@ window.DASHBOARD_CONFIG = {
     // Hide entities (lights, switches, cameras) whose ID or name contains one of these words.
     // Anker/Solarbank switches stay hidden so the batteries can't be switched from the dashboard.
     // "api_usage" is the Anker Solix account switch (turning it off stops all Anker data).
-    exclude: ["zendure", "solarbank", "solix", "anker", "api_usage", "envoy", "child_lock", "kinderslot"]
+    // "saros" hides the robot vacuum's dock switches (its status has its own block).
+    exclude: ["zendure", "solarbank", "solix", "anker", "api_usage", "envoy", "child_lock", "kinderslot", "saros"]
   },
 
   defaultShoppingItems: [
