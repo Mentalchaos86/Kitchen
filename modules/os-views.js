@@ -7,6 +7,8 @@ import { batteryState, dayLabel, decimal, euro, euroPerKwh, kw, timeNl } from ".
 import { cheapestUpcoming, getPriceCurve, priceAlarm } from "../services/energy-prices.js";
 import { getForecast, weatherLabel } from "../services/forecast.js";
 import { nextWaste, vacuumTip } from "./os-home.js";
+import { applianceMoment } from "./os-insights.js";
+import { getEnergyMonths } from "../services/energy-month.js";
 import { showView } from "./os-shell.js";
 import { startLiveStream } from "../services/ha-webrtc.js";
 import { config } from "../core/config.js";
@@ -73,6 +75,48 @@ function alarmTile(energy) {
   return tile("energy", "Prijsalarm", "Geen alarm", "geen dure piek of negatieve prijs in zicht");
 }
 
+// Washing machine / dishwasher tile: now (sun or cheap) or the best later moment.
+function applianceTile(data, cheapest) {
+  const moment = data?.mode === "live" ? applianceMoment(data) : null;
+  if (!moment) return tile("washer", "Was / vaat", cheapest ? `${cheapest.from}–${cheapest.to}` : "—", cheapest ? `${cheapest.day || "vandaag"} · goedkoopste moment` : "Uurprijzen laden…");
+  if (moment.type === "now") return tile("washer", "Was / vaat", "Nu aanzetten", moment.reason);
+  const day = dayLabel(moment.at);
+  return tile("washer", "Was / vaat", `${day === "Vandaag" ? "" : day.toLowerCase() + " "}${timeNl(moment.at)}`, `${moment.reason} · ${euroPerKwh(moment.price)}`);
+}
+
+// Month report: this month (so far + forecast), last month, a year ago.
+function monthPanel() {
+  const report = getEnergyMonths();
+  if (!report) return "";
+  const { current, previous, lastYear } = report;
+  const columns = [
+    { title: `${current.name} t/m nu`, row: current },
+    { title: "prognose", row: { usedKwh: current.projectedKwh, totalEur: current.projectedEur }, muted: true },
+    previous && { title: previous.name, row: previous },
+    lastYear && { title: `${lastYear.name} ${lastYear.key.slice(0, 4)}`, row: lastYear }
+  ].filter(Boolean);
+  const metrics = [
+    ["Stroom", row => Number.isFinite(row.usedKwh) ? `${decimal(row.usedKwh, 0)} kWh` : ""],
+    ["Stroomkosten", row => Number.isFinite(row.costEur) ? euro(row.costEur, 0) : ""],
+    ["Gas", row => Number.isFinite(row.gasM3) ? `${decimal(row.gasM3, 0)} m³` : ""],
+    ["Gaskosten", row => Number.isFinite(row.gasEur) ? euro(row.gasEur, 0) : ""],
+    ["Zon", row => Number.isFinite(row.solarKwh) ? `${decimal(row.solarKwh, 0)} kWh${row.solarPartial ? "*" : ""}` : ""],
+    ["Teruggeleverd", row => Number.isFinite(row.returnedKwh) ? `${decimal(row.returnedKwh, 1)} kWh` : ""],
+    ["Batterijen bespaard", row => Number.isFinite(row.savingsEur) ? `${euro(row.savingsEur, 0)}${row.savingsPartial ? "*" : ""}` : ""],
+    ["Totaal", row => Number.isFinite(row.totalEur) ? euro(row.totalEur, 0) : ""]
+  ];
+  const partial = columns.some(column => column.row.solarPartial || column.row.savingsPartial);
+  return `
+    <section class="os-panel os-month-report">
+      <h3 class="os-section-title">${icon("chart")}Maandoverzicht</h3>
+      <div class="os-month-table" style="--columns:${columns.length}">
+        <span></span>${columns.map(column => `<b class="${column.muted ? "is-muted" : ""}">${escapeHtml(column.title)}</b>`).join("")}
+        ${metrics.map(([label, format]) => `<span class="os-month-label${label === "Totaal" ? " is-total" : ""}">${label}</span>${columns.map(column => `<span class="${column.muted ? "is-muted" : ""}${label === "Totaal" ? " is-total" : ""}">${escapeHtml(format(column.row) || "—")}</span>`).join("")}`).join("")}
+      </div>
+      ${partial ? `<div class="os-tile-sub">* deels gemeten: zon sinds de Enphase-koppeling, besparing sinds dit scherm het bijhoudt.</div>` : ""}
+    </section>`;
+}
+
 function renderEnergy() {
   const root = $("osViewEnergy");
   if (!root) return;
@@ -100,7 +144,7 @@ function renderEnergy() {
       ${tile("energy", "Verbruik nu", kw(energy.powerW))}
       ${tile("sun", "Zonne-opbrengst", Number.isFinite(energy.solarW) ? kw(energy.solarW) : "—", Number.isFinite(energy.solarW) ? (Number.isFinite(forecast?.todayRemainingKwh) && forecast.todayRemainingKwh > 0.05 ? `vandaag nog ± ${decimal(forecast.todayRemainingKwh, 1)} kWh verwacht` : "") : "Omvormer nog niet gekoppeld")}
       ${tile("euro", "Stroomprijs nu", euroPerKwh(energy.priceEur), [Number.isFinite(energy.nextHourPriceEur) && `volgend uur ${euroPerKwh(energy.nextHourPriceEur)}`, Number.isFinite(energy.sustainability) && `${Math.round(energy.sustainability)}% duurzaam`].filter(Boolean).join(" · ") || "Zonneplan")}
-      ${tile("check", "Goedkoopste moment", cheapest ? `${cheapest.from}–${cheapest.to}` : "—", cheapest ? `${cheapest.day || "vandaag"} · ideaal voor wasmachine of vaatwasser` : "Uurprijzen laden…")}
+      ${applianceTile(data, cheapest)}
     </div>
     ${priceChart(energy)}
     <div class="os-tiles is-two">
@@ -113,6 +157,7 @@ function renderEnergy() {
       ${tile("flame", "Gas deze maand", Number.isFinite(gas.usedM3) ? `${decimal(gas.usedM3, 1)} m³` : "—", Number.isFinite(gas.costEur) ? `${euro(gas.costEur)} kosten` : "")}
       ${tile("flame", "Gasprijs vandaag", Number.isFinite(gas.priceEur) ? `${euro(gas.priceEur)}/m³` : "—", "Zonneplan")}
     </div>
+    ${monthPanel()}
     <h3 class="os-section-title">Batterijen</h3>
     <div class="os-batteries">${batteries || `<div class="os-empty">Nog geen batterijen gekoppeld.</div>`}</div>`;
 }
@@ -458,6 +503,7 @@ export function initOsViews() {
   });
   window.addEventListener("homehub:prices-change", renderEnergy);
   window.addEventListener("homehub:forecast-change", renderEnergy);
+  window.addEventListener("homehub:energy-month", renderEnergy);
   window.addEventListener("homehub:household-change", renderHousehold);
   if (!homeAssistantConfigured()) console.info("[HomeOS] Home Assistant not configured — showing demo data.");
 }

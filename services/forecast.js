@@ -26,6 +26,18 @@ export function weatherLabel(code) {
   return ["Onbekend", "🌡️"];
 }
 
+// The forecast hour that contains `date` (or null outside the 5 days).
+export function forecastAt(date) {
+  const time = new Date(date).getTime();
+  return (latest?.hours || []).find(hour => time >= hour.start.getTime() && time < hour.start.getTime() + 3600000) || null;
+}
+
+// Sunset on the day of `date`.
+export function sunsetOn(date) {
+  const day = new Date(date).toDateString();
+  return (latest?.days || []).find(item => item.sunset && item.sunset.toDateString() === day)?.sunset || null;
+}
+
 async function refresh() {
   const weather = config.weather || {};
   if (!Number.isFinite(Number(weather.latitude)) || !Number.isFinite(Number(weather.longitude))) return;
@@ -34,7 +46,8 @@ async function refresh() {
     latitude: weather.latitude,
     longitude: weather.longitude,
     current: "temperature_2m,weather_code,apparent_temperature,wind_speed_10m",
-    daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+    daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset",
+    hourly: "temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m",
     timezone: weather.timezone || "auto",
     forecast_days: "5"
   });
@@ -52,7 +65,17 @@ async function refresh() {
         code: data.daily.weather_code[index],
         max: data.daily.temperature_2m_max[index],
         min: data.daily.temperature_2m_min[index],
-        rain: data.daily.precipitation_probability_max[index]
+        rain: data.daily.precipitation_probability_max[index],
+        sunrise: data.daily.sunrise?.[index] ? new Date(data.daily.sunrise[index]) : null,
+        sunset: data.daily.sunset?.[index] ? new Date(data.daily.sunset[index]) : null
+      })),
+      hours: (data.hourly?.time || []).map((time, index) => ({
+        start: new Date(time),
+        temperature: data.hourly.temperature_2m[index],
+        rain: data.hourly.precipitation_probability[index],
+        mm: data.hourly.precipitation[index],
+        code: data.hourly.weather_code[index],
+        wind: data.hourly.wind_speed_10m[index]
       }))
     };
     window.dispatchEvent(new CustomEvent("homehub:forecast-change", { detail: latest }));

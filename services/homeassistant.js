@@ -404,6 +404,26 @@ function mapRooms(states, areas, byId) {
   }).filter(room => room.lights || Number.isFinite(room.temperature));
 }
 
+// Presence: HA "person" entities that are actually tracked (a phone with the
+// Home Assistant app, or a router tracker). Untracked people ("unknown") are
+// ignored; with nobody tracked, presence is null and the dashboard behaves as before.
+function findPresence(states) {
+  const exclude = (ha().exclude || []).map(item => new RegExp(String(item), "i"));
+  const people = states
+    .filter(entity => entity.entity_id.startsWith("person."))
+    .filter(entity => !["unknown", "unavailable", ""].includes(entity.state))
+    .filter(entity => !exclude.some(pattern => pattern.test(`${entity.entity_id} ${friendly(entity, "")}`)))
+    .map(entity => ({
+      id: entity.entity_id,
+      name: friendly(entity, entity.entity_id).split(/\s+/)[0],
+      home: entity.state === "home",
+      zone: entity.state === "home" || entity.state === "not_home" ? null : entity.state,
+      since: entity.last_changed ? new Date(entity.last_changed) : null
+    }));
+  if (!people.length) return null;
+  return { people, home: people.filter(person => person.home), anyoneHome: people.some(person => person.home) };
+}
+
 function mapStates(states, areas = []) {
   const byId = new Map(states.map(entity => [entity.entity_id, entity]));
   const value = id => (id && byId.has(id) ? byId.get(id) : null);
@@ -479,7 +499,8 @@ function mapStates(states, areas = []) {
     cameras: mapCameras(states),
     waste: mapWaste(states),
     vacuum: findVacuum(states, byId),
-    doorbells: findDoorbells(states)
+    doorbells: findDoorbells(states),
+    presence: findPresence(states)
   };
 }
 
@@ -532,7 +553,9 @@ const COUNTERS = {
   savingsEur: entity => /system.*_cost_savings$/i.test(entity.entity_id),
   usedKwh: entity => ZONNEPLAN.usedMonth.test(friendly(entity, "")),
   returnedKwh: entity => ZONNEPLAN.returnedMonth.test(friendly(entity, "")),
-  costEur: entity => ZONNEPLAN.costMonth.test(friendly(entity, ""))
+  costEur: entity => ZONNEPLAN.costMonth.test(friendly(entity, "")),
+  gasM3: entity => ZONNEPLAN.gasUsedMonth.test(friendly(entity, "")),
+  gasEur: entity => ZONNEPLAN.gasCostMonth.test(friendly(entity, ""))
 };
 let baseline = { day: "", values: {}, at: 0 };
 
@@ -583,6 +606,8 @@ async function addToday(data, states, url, token) {
     now[name] = counterValue(entity);
     units[name] = entity.attributes?.unit_of_measurement;
   });
+  // Entity IDs + values for the month report (services/energy-month.js).
+  data.energy.counters = Object.fromEntries(Object.keys(ids).map(name => [name, { id: ids[name], value: now[name] }]));
   if (!Object.keys(ids).length) return data;
   const start = await fetchBaseline(url, token, ids, units);
   const today = {};

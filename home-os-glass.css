@@ -459,3 +459,12 @@ body:not([data-os-view="agenda"]) .os-app { --os-card: rgba(255, 255, 255, 0.06)
 @keyframes os-live-blink { 50% { opacity: 0.55; } }
 .os-live-button { margin-bottom: 0.5em; }
 .os-live-button.is-active { color: #fff; background: #e0473f; border-color: #e0473f; }
+
+/* ---------- Month report (Energy view, homeos17) ---------- */
+.os-month-report { display: flex; flex-direction: column; gap: 0.6em; }
+.os-month-table { display: grid; grid-template-columns: minmax(8em, 1.2fr) repeat(var(--columns, 3), minmax(0, 1fr)); gap: 0.35em 1em; align-items: baseline; }
+.os-month-table b { font-size: 0.72em; color: var(--os-muted); text-transform: uppercase; letter-spacing: 0.05em; text-align: right; font-weight: 600; }
+.os-month-table span { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.os-month-table .os-month-label { text-align: left; color: var(--os-muted); font-size: 0.9em; }
+.os-month-table .is-muted { opacity: 0.6; }
+.os-month-table .is-total { padding-top: 0.35em; border-top: 1px solid var(--os-border); font-weight: 700; }

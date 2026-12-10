@@ -109,7 +109,13 @@ window.DASHBOARD_CONFIG = {
     // Camera live view (Ring via Home Assistant): stops after these minutes;
     // liveOnDoorbell = start live view automatically when someone rings.
     liveMinutes: 3,
-    liveOnDoorbell: true
+    liveOnDoorbell: true,
+    // Washing machine / dishwasher advice only suggests starting between these hours.
+    applianceHours: [7, 22],
+    // First days of the month: Home shows last month's energy report.
+    monthReportDays: 3,
+    // After coming home (HA person tracking): "Welkom thuis" for these minutes.
+    welcomeMinutes: 15
   },
 
   homeAssistant: {

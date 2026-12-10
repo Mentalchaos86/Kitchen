@@ -10,7 +10,8 @@ import { getRain } from "../services/rain.js";
 import { getForecast, weatherLabel } from "../services/forecast.js";
 import { icon } from "./os-icons.js";
 import { priceChart } from "./os-views.js";
-import { batteryForecast, briefingHtml, heroMode, lightsCheck, summaryHtml } from "./os-insights.js";
+import { applianceMoment, awayHtml, batteryForecast, briefingHtml, eventHints, heroMode, lightsCheck, monthHtml, summaryHtml, welcomeHtml } from "./os-insights.js";
+import { getPresence } from "../services/presence.js";
 import { config } from "../core/config.js";
 import { batteryState, count, dayLabel, decimal, euro, euroPerKwh, kw, timeNl } from "./os-format.js";
 
@@ -142,6 +143,20 @@ function renderChips() {
     // Evening: lights still on (from config.homeOs.lightsCheckHour, default 22).
     const lights = lightsCheck(data);
     if (lights) chips.unshift({ tone: "warn", icon: "bulb", title: lights.title, sub: lights.text });
+
+    // Nobody home (HA person tracking): always first, with the lights that are on.
+    const presence = getPresence();
+    if (presence?.mode === "away") {
+      const on = (data.lights || []).filter(light => light.on).length;
+      chips.unshift({ tone: on ? "warn" : "info", icon: "person", title: "Niemand thuis", sub: on ? count(on, "lamp nog aan", "lampen nog aan") : `sinds ${timeNl(presence.since)}` });
+    }
+
+    // Washing machine / dishwasher: start now (sun or cheap) or wait for a clearly cheaper moment.
+    const moment = applianceMoment(data);
+    if (moment?.type === "now" && moment.tone === "good") chips.push({ tone: "good", icon: "washer", title: "Goed moment voor was of vaat", sub: moment.reason });
+    else if (moment?.type === "later" && moment.pct >= 20 && moment.saving >= 0.04 && moment.at - Date.now() < 12 * 3600000) {
+      chips.push({ tone: "info", icon: "washer", title: `Was of vaat: wacht tot ${timeNl(moment.at)}`, sub: `${dayLabel(moment.at) === "Vandaag" ? "" : dayLabel(moment.at).toLowerCase() + " · "}${moment.reason}` });
+    }
   }
 
   const rain = rainText(getRain());
@@ -160,7 +175,8 @@ function renderChips() {
 
   const next = nextEvents(1)[0];
   if (next) {
-    chips.push({ tone: "accent", icon: "calendar", title: next.title || "Afspraak", sub: `${dayLabel(new Date(next.start))}${next.allDay ? "" : " · " + timeNl(new Date(next.start))}` });
+    const hint = eventHints(next)[0];
+    chips.push({ tone: hint?.tone || "accent", icon: hint?.icon || "calendar", title: next.title || "Afspraak", sub: `${dayLabel(new Date(next.start))}${next.allDay ? "" : " · " + timeNl(new Date(next.start))}${hint ? " · " + hint.text : ""}` });
   }
   const focus = getFocusResult().focus;
   if (focus?.title && !["tomorrow", "future"].includes(focus.state)) chips.push({ tone: "accent", icon: "check", title: focus.title, sub: "Missie van vandaag" });
@@ -185,14 +201,22 @@ function renderChips() {
 // ---------- Hero: hourly price chart (cameras have their own tab) ----------
 
 // Morning: briefing, evening: day summary (live data only), otherwise prices.
+// Presence comes first: "Welkom thuis" for a while after coming home, and
+// "Niemand thuis" while the house is empty. Early in the month: last month.
 function renderHero() {
   const root = $("osCardHero");
   if (!root) return;
   const data = live();
-  const mode = data ? heroMode() : "chart";
+  const presence = data ? getPresence() : null;
+  let mode = presence?.mode === "welcome" || presence?.mode === "away" ? presence.mode : data ? heroMode() : "chart";
+  const month = mode === "month" ? monthHtml() : "";
+  if (mode === "month" && !month) mode = "chart";
   root.dataset.mode = mode;
-  root.innerHTML = mode === "briefing" ? briefingHtml(data, eventsSource())
+  root.innerHTML = mode === "welcome" ? welcomeHtml(data, presence, eventsSource())
+    : mode === "away" ? awayHtml(data, presence, eventsSource())
+    : mode === "briefing" ? briefingHtml(data, eventsSource())
     : mode === "summary" ? summaryHtml(data, eventsSource())
+    : mode === "month" ? month
     : priceChart(getHomeData()?.energy || {});
 }
 
@@ -414,7 +438,7 @@ function renderAgenda() {
       ${items.map(event => `
         <div class="os-agenda-item" style="--event-color:${escapeHtml(event.color || "var(--os-accent)")}">
           <strong>${escapeHtml(event.title || "Afspraak")}</strong>
-          <small>${escapeHtml(eventTime(event))}</small>
+          <small>${escapeHtml([eventTime(event), ...eventHints(event).map(hint => hint.text)].join(" · "))}</small>
         </div>`).join("")}`);
   }
 
@@ -512,13 +536,15 @@ export function initOsHome() {
     renderDock();
   });
   window.addEventListener("homehub:prices-change", () => { renderChips(); renderEnergy(); renderHero(); updateMood(); });
-  window.addEventListener("homehub:forecast-change", () => { renderWeather(); renderHero(); });
+  window.addEventListener("homehub:forecast-change", () => { renderWeather(); renderHero(); renderChips(); renderAgenda(); });
   window.addEventListener("homehub:home-data-change", updateMood);
-  window.addEventListener("homehub:rain-change", () => { renderChips(); renderWeather(); });
+  window.addEventListener("homehub:rain-change", () => { renderChips(); renderWeather(); renderAgenda(); });
   window.addEventListener("homehub:agenda-change", () => { renderChips(); renderAgenda(); renderHero(); });
   window.addEventListener("homehub:month-events", event => { monthEvents = event.detail || []; renderChips(); renderAgenda(); renderHero(); });
   window.addEventListener("homehub:focus-change", renderChips);
   window.addEventListener("homehub:household-change", renderDock);
+  window.addEventListener("homehub:presence-change", () => { renderChips(); renderHero(); });
+  window.addEventListener("homehub:energy-month", renderHero);
   setInterval(() => { renderChips(); renderAgenda(); renderHero(); updateMood(); }, 60000);
   updateMood();
   const countdown = $("countdownValue");

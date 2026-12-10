@@ -5,6 +5,8 @@ import { config } from "../core/config.js";
 import { $ } from "../core/dom.js";
 import { getDeviceSecret, setDeviceSecret } from "../core/secrets.js";
 import { getHomeData, homeAssistantConfigured, startHomeData } from "../services/homeassistant.js";
+import { startPresence } from "../services/presence.js";
+import { startEnergyMonth } from "../services/energy-month.js";
 import { startEnergyPrices } from "../services/energy-prices.js";
 import { startRain } from "../services/rain.js";
 import { startForecast } from "../services/forecast.js";
@@ -226,6 +228,10 @@ export function initOsShell() {
   bindConnectionSettings();
   showView(os().defaultView || "home");
   scheduleIdleReturn();
+  // Presence and the month report listen to home data: register them first so
+  // their state is up to date before Home renders.
+  startPresence();
+  startEnergyMonth();
   startHomeData();
   startEnergyPrices();
   startRain();
